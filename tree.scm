@@ -5,6 +5,7 @@
 (require "helix/static.scm")
 (require (prefix-in hx. "helix/commands.scm"))
 (require-builtin helix/core/text as text.)
+(require "helix-file-watcher/helix-file-watcher.scm")
 (require "tree/model.scm")
 (require "tree/fs.scm")
 
@@ -27,6 +28,9 @@
 (define rows '())
 (define expected "")
 (define pending #f)
+(define prompt #f)
+(define watcher #f)
+(struct listing (stamp entries))
 
 (define (current) (editor->doc-id (editor-focus)))
 (define (live?) (and scratch (editor-doc-exists? scratch) (not (editor-document->path scratch))))
@@ -65,16 +69,27 @@
   (set! pending #f)
   (paint! i))
 
+;; The native watcher only forwards Modify events. Track directory timestamps
+;; before reading each listing so a concurrent create or removal is caught.
+(define (stamp dir)
+  (with-handler (lambda (_) #f) (fs-metadata-modified (file-metadata dir))))
+
+(define (listing-changed?)
+  (let loop ([dirs (hash-keys->list cache)])
+    (and (not (null? dirs))
+         (or (not (equal? (listing-stamp (hash-get cache (car dirs))) (stamp (car dirs))))
+             (loop (cdr dirs))))))
+
 (define (redraw! path i)
   ;; Keep listings only while visible. Reopening a branch reads it afresh.
   (define next (hash))
   (define (read-visible dir)
-    (define items
+    (define current-listing
       (if (hash-contains? cache dir)
           (hash-get cache dir)
-          (with-handler (lambda (err) (report err) #f) (read-entries dir))))
-    (set! next (hash-insert next dir items))
-    items)
+          (listing (stamp dir) (with-handler (lambda (err) (report err) #f) (read-entries dir)))))
+    (set! next (hash-insert next dir current-listing))
+    (listing-entries current-listing))
   (set! rows (flatten-tree root expanded hidden? read-visible))
   (set! cache next)
   (set! expected (render rows))
@@ -83,6 +98,36 @@
 (define (refresh! path i)
   (set! cache (hash))
   (redraw! path i))
+
+(define (refresh-changed!)
+  (define i (if pending (draft-index pending) (index)))
+  (define here (row-at rows i))
+  (when (or pending (stale? expected (text.rope->string (rope))))
+    (when pending (set-status! "tree: discarded draft after filesystem change"))
+    (set! pending #f)
+    (set! prompt #f)
+    (normal_mode))
+  (refresh! (and here (row-path here)) i))
+
+;; Own the recursive watch independently of spawn-watcher's open-file queue.
+;; A delayed callback runs on Helix's editor thread and coalesces bursts.
+(define (start-watch!)
+  (define pair (watch-files root))
+  (define dirty? #f)
+  (define (poll!)
+    (when (eq? watcher pair)
+      (if (live?)
+          (begin
+            (enqueue-thread-local-callback-with-delay 250 poll!)
+            (with-handler report
+              (unless (empty? (drain-event-paths! (list-ref pair 1))) (set! dirty? #t))
+              (when (and (focused?)
+                         (or dirty? (listing-changed?)))
+                (set! dirty? #f)
+                (refresh-changed!))))
+          (set! watcher #f))))
+  (set! watcher pair)
+  (enqueue-thread-local-callback-with-delay 250 poll!))
 
 (define (save-draft! d)
   (define item (draft-entry d (text.rope->string (rope))))
@@ -100,6 +145,7 @@
 
 (define (leave!)
   (when (focused?)
+    (set! watcher #f)
     (pop-last-component-by-name! label)
     (hx.buffer-close!)
     (when (and previous (editor-doc-exists? previous))
@@ -112,6 +158,7 @@
   (unless (equal? cwd "/") (set! cwd (trim-end-matches cwd "/")))
   (unless (focused?) (set! previous before))
   (unless (equal? root cwd)
+    (set! watcher #f)
     (set! root cwd)
     (set! expanded (hash))
     (set! rows '()))
@@ -124,7 +171,9 @@
            (*reverse-buffer-map-insert* (doc-id->usize scratch) label)
            (listen-for-tree-keys!))])
   (when (focused?)
+    (unless watcher (start-watch!))
     (set! pending #f)
+    (set! prompt #f)
     (define i (if (null? rows) 0 (index)))
     (define here (row-at rows i))
     (refresh! (and here (row-path here)) i)))
@@ -211,30 +260,29 @@
 ;; While editing a new entry, read the confirmation synchronously. Pushing
 ;; an asynchronous prompt here can let fast keystrokes reach the editor.
 (define (listen-for-tree-keys!)
-  (define input #f)
   (define (show! value)
-    (set! input value)
-    (set-status! (if input (string-append ":" input) "")))
+    (set! prompt value)
+    (set-status! (if prompt (string-append ":" prompt) "")))
   (define (read-key! event)
     (define ch (ui.key-event-char event))
     (cond [(ui.key-event-escape? event) (show! #f)]
           [(ui.key-event-enter? event)
-           (define command input)
+           (define command prompt)
            (show! #f)
            (confirm! command)]
           [(ui.key-event-backspace? event)
-           (show! (and (> (string-length input) 0)
-                       (substring input 0 (- (string-length input) 1))))]
-          [ch (show! (string-append input (string ch)))]
+           (show! (and (> (string-length prompt) 0)
+                       (substring prompt 0 (- (string-length prompt) 1))))]
+          [ch (show! (string-append prompt (string ch)))]
           [else (show! #f)]))
   (define (handle id event)
     (cond [(or (not (live?)) (not (= (doc-id->usize id) (doc-id->usize scratch))))
            ui.event-result/ignore-and-close]
           [(not (and (focused?) (equal? (editor-mode) 'normal)))
-           (set! input #f)
+           (set! prompt #f)
            ui.event-result/ignore]
           [(not (ui.key-event? event)) ui.event-result/ignore]
-          [(and pending input) (read-key! event) ui.event-result/consume]
+          [(and pending prompt) (read-key! event) ui.event-result/consume]
           [(and pending (equal? (ui.key-event-char event) #\:))
            (show! "")
            ui.event-result/consume]

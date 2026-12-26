@@ -4,8 +4,9 @@ Browse the Helix working directory in a searchable `*tree*` scratch document.
 The plugin uses the Steel filesystem and Helix APIs. It reads one directory
 at startup and lists branches as you expand them. Browsing leaves the
 working directory and files untouched. This development version adds
-explicit creation of one empty file or directory at a time. There is no
-rename, move, delete, Git integration, watcher or project index.
+explicit creation of one empty file or directory at a time and automatic
+refresh on filesystem changes. There is no rename, move, delete, Git
+integration or project index.
 
 Tested on `nixosConfigurations.viva` (`aarch64-linux`) with the reference
 `nixos-unstable` lock, Steelix `6be323a8` (embedded Steel `b4c8eb61`) and
@@ -48,6 +49,24 @@ then other entries. Each group uses case-sensitive lexical order.
 Expansion is remembered by absolute path
 until you change roots or reload the configuration.
 
+## Automatic refresh
+
+Install [helix-file-watcher](https://github.com/mattwparas/helix-file-watcher)
+alongside tree.hx, including its native library. Forge declares this dependency
+through `cog.scm`. The Nix example below includes it explicitly. Opening
+`:tree` starts a recursive watch on the Helix working directory. The separate
+`spawn-watcher` command is optional and handles reloading open files.
+
+Every 250 ms, tree.hx checks for changes and redraws the visible tree once
+per batch. The native watcher reports modifications. Tree.hx also checks
+directory timestamps for the root and visible expanded branches to catch
+creates and removals. Collapsed directories are read when expanded.
+Changes while another buffer has focus are applied when you return to the tree.
+
+**An automatic refresh discards unfinished edits**, including a new entry
+and its confirmation prompt. Start the entry again with **o** or **O**.
+Press **r** to force a refresh if the filesystem misses a notification.
+
 ## Create one entry
 
 1. Select a file and press **o** for the line below or **O** for the line
@@ -85,7 +104,7 @@ and its Home Manager module enabled, use an attribute set for
 
 In the reference `modules/helix.nix`, keep the existing Xit derivation and
 replace the plugin list with this block. The pin installs the published
-v0.1.0 snapshot, which predates entry creation. Use the local path below
+v0.1.0 snapshot, which predates entry creation and automatic refresh. Use the local path below
 to try the development version.
 
 ```nix
