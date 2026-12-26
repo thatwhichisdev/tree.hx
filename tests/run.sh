@@ -13,4 +13,4 @@ ln -s nowhere broken
 ln -s . cycle
 ln -s dir link
 mkfifo pipe
-steel "$tests/model.scm"
+steel "$tests/model.steel"

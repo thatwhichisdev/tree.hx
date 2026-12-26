@@ -53,6 +53,9 @@ def exercise(fd):
     send("uu", "SOURCE", absent="KSOURCE")
     send("iKEEP\x1b", "KEEPSOURCE")
     send(":tree\r", "*tree*", "▸ alpha/", "nested")
+    assert screen.display[0].rstrip().endswith("Repo:    " + str(Path.cwd()))
+    assert screen.display[1].strip() == "2"
+    assert screen.cursor.y == 2
     send(":tree\r", ".dot", "alpha/")
     send("l", "▾ alpha/", "alpha/")
     send("l", row="nested/")
@@ -60,6 +63,9 @@ def exercise(fd):
     send("/needle\r", row="needle one")
     send("n", row="needle two")
     send("N", row="needle one")
+    send("\r", "NESTED FILE", absent="*tree*")
+    send("\x0f", "▾ nested/", "needle one")
+    send(":buffer-close 'alpha/nested/needle one'\r", "▾ nested/", "needle one")
     send("h", row="nested/")
     send("h", "▸ nested/", "nested/", "needle")
     send("\r", "needle two", "nested/")
@@ -68,6 +74,8 @@ def exercise(fd):
     send("i.BAD\x1b", ".BAD")
     send("\r", "action cancelled", "nested/", ".BAD")
     send("gg\r", "*tree*", str(Path.cwd()))
+    send("j\r", "*tree*")
+    assert screen.cursor.y == 1
     send("q", "KEEPSOURCE", absent="*tree*")
     send(":tree-quit\r", "KEEPSOURCE")
     send("h", row="KEEPSOURCE")
@@ -100,7 +108,9 @@ def exercise(fd):
     send("/-special\r", row="-special")
     before = snapshot()
     send("\r", "LITERAL FILE", absent="*tree*")
-    send(" o", "*tree*")
+    send("\x0f", "*tree*", "-special")  # Native Ctrl-o
+    send("\r", "LITERAL FILE")
+    send(" o", "*tree*", "-special")
     send("q", "LITERAL FILE")
     send(":buffer-previous\r", "KEEPSOURCE")
     send(":tree\r", "*tree*")
@@ -135,7 +145,7 @@ def main(home, cog):
     hx = shutil.which("hx")
     if len(sys.argv) == 3:
         hm = json.loads(Path(sys.argv[2]).read_text())
-        assert hm["cogs"] == ["tree", "helix-file-watcher", "xit", "yank-flash"]
+        assert hm["plugins"] == ["helix-file-watcher", "tree", "xit", "yank-flash-hx"]
         assert Path(hm["tree"]) == cog
         for name, path in hm["dependencies"].items():
             (home / "steel" / name).symlink_to(Path(path).resolve(strict=True))
@@ -145,8 +155,8 @@ def main(home, cog):
     work.mkdir()
     os.chdir(work)
     Path("alpha/nested").mkdir(parents=True)
-    for name in ("needle one", "needle two"):
-        Path("alpha/nested", name).touch()
+    Path("alpha/nested/needle one").write_text("NESTED FILE\n")
+    Path("alpha/nested/needle two").touch()
     Path("original").write_text("SOURCE\n")
     Path(".dot").touch()
     Path("-special α ; :q! %sh{false} ' :12").write_text("LITERAL FILE\n")

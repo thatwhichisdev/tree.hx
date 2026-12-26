@@ -51,7 +51,8 @@
                                                     [(null? items) "(empty)"]
                                                     [else "(hidden entries only)"]))))
         (apply append (map visit visible))))
-  (cons (row #f 'header -1 (string-append "▾ " (display-name root))) (children root 0)))
+  (cons (row #f 'header -1 (string-append "Repo:    " (display-name root)))
+        (cons (row #f 'spacer -1 "") (children root 0))))
 
 (define (render rows) (string-join (map row-label rows) "\n"))
 (define (stale? expected actual) (not (string=? expected actual)))
@@ -73,7 +74,7 @@
             [else (loop (cdr rest) (+ i 1))])))
   (define (nearest)
     (let loop ([rest rows] [i 0] [best #f])
-      (cond [(null? rest) (or best 1)]
+      (cond [(null? rest) (or best 2)]
             [(and (row-path (car rest))
                   (or (not best) (< (abs (- i old-index)) (abs (- best old-index)))))
              (loop (cdr rest) (+ i 1) i)]

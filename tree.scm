@@ -93,7 +93,7 @@
            (*reverse-buffer-map-insert* (doc-id->usize scratch) label)
            (listen-for-dot!))])
   (when (focused?)
-    (define i (if (null? rows) 1 (index)))
+    (define i (if (null? rows) 2 (index)))
     (define here (row-at rows i))
     (refresh! (and here (row-path here)) i)))
 
@@ -118,7 +118,8 @@
         [dir? (toggle!)]
         [(eq? action 'enter)
          (if (eq? (row-kind here) 'file)
-             (begin (check-path root p 'file) (leave!) (hx.open p))
+             ;; Opening directly lets Helix record the tree and cursor in its jumplist.
+             (begin (check-path root p 'file) (hx.open p))
              (set-status! "tree: only regular files can be opened"))]))
 
 (define (dispatch action)

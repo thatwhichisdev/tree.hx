@@ -17,7 +17,8 @@ the command refreshes the existing tree. The plugin adds no global shortcut.
 The integration below assigns **Space o**.
 
 ```text
-▾ /home/me/project
+Repo:    /home/me/project
+
 ▾ src/
   ▸ tests/
     main.rs
@@ -36,6 +37,10 @@ The integration below assigns **Space o**.
 | r | Reread visible expanded directories and restore selection |
 | q | Close the tree and return to the previous document if still live |
 
+After opening a file, press **Ctrl+o** to jump back to the selected row.
+Helix keeps its native jump history, so later jumps may take more than one
+press to unwind. Use **q** in the tree to close it explicitly.
+
 Use native movement, selections and `/`, `n`, `N`. Search sees only rendered
 rows. Actions use the primary cursor. After a refresh, a missing entry falls
 back to its nearest visible ancestor or a nearby entry. Headers and messages
@@ -45,52 +50,40 @@ until you change roots or reload the configuration.
 
 ## Nix integration
 
-Apply this diff to the reference configuration **after publication**. For
-development, use the local input described below. Keep the existing Steelix
-package, overlay, Home Manager module, other plugins and initialization.
+With [helix-plugins-nix](https://codeberg.org/maxschipper/helix-plugins-nix)
+and its Home Manager module enabled, use an attribute set for
+`programs.helix.plugins`. The key `tree` matches the package name in
+`cog.scm`. The module copies the Scheme files under
+`$XDG_DATA_HOME/steel/cogs/tree` and preserves their relative paths.
 
-```diff
---- a/flake.nix
-+++ b/flake.nix
-@@ -37,2 +37,6 @@
-   inputs = {
-+    tree-hx = {
-+      url = "github:thatwhichisdev/tree.hx";
-+      flake = false;
-+    };
-     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
---- a/modules/helix.nix
-+++ b/modules/helix.nix
-@@ -7,2 +7,5 @@
- let
-+  treeHx = import "${inputs.tree-hx}/package.nix" {
-+    inherit (pkgs.helixPlugins) buildHelixPlugin;
-+  };
-   xit = pkgs.helixPlugins.buildHelixPlugin {
-@@ -78,3 +81,3 @@
-         plugins = with pkgs.helixPlugins; [
--          oil-hx
-+          treeHx
-           helix-file-watcher
---- a/modules/init.scm
-+++ b/modules/init.scm
-@@ -1,3 +1,3 @@
- (require "helix/keymaps.scm")
--(require "oil/oil.scm")
-+(require "tree/tree.scm")
- (require "xit/xit.scm")
-@@ -13,3 +13,3 @@
-     (space
--      (o ":oil")
-+      (o ":tree")
-       (x ":Git"))))
+In the reference `modules/helix.nix`, keep the existing Xit derivation and
+replace the plugin list with this block. The pin installs the published
+v0.1.0 snapshot. For changes in this checkout, use the local path below.
+
+```nix
+plugins = {
+  tree = pkgs.fetchFromGitHub {
+    owner = "thatwhichisdev";
+    repo = "tree.hx";
+    rev = "8943ca8748ce68e58a032b705d09a2f3e1bf9836";
+    hash = "sha256-C+OZcL+dlXxYfP8sP3LgZqPqbx9IX4BEYXw1bSciwd8=";
+  };
+  inherit (pkgs.helixPlugins) helix-file-watcher yank-flash-hx;
+  inherit xit;
+};
 ```
 
-The existing builder copies Scheme files with relative paths intact.
-`package.nix` filters the source to exclude test scripts. The output is the
-cog itself. Home Manager links it at `$XDG_DATA_HOME/steel/cogs/tree`
-(usually `~/.local/share/steel/cogs/tree`). The entry point is
-`tree/tree.scm` relative to the cogs directory.
+Remove the old `treeHx` import and `tree-hx` flake input, then run
+`nix flake lock` in the consumer and check that only that input disappeared.
+Load `(require "tree/tree.scm")` at the top level of `modules/init.scm`.
+Keep `(o ":tree")` in the existing Space map if you want the shortcut.
+
+For local development replace the entire `tree = pkgs.fetchFromGitHub { … };`
+assignment with `tree = /absolute/path/to/tree.hx;` and use impure evaluation
+for a path outside the consumer flake. For a published release, replace
+`rev` with `tag = "vX.Y.Z";` using an existing tag. Set `hash = pkgs.lib.fakeHash;`,
+build once and copy the reported actual hash. Update both the pin and hash
+for each release. The standalone `package.nix` remains available for tests.
 
 ## Build and verify locally
 
@@ -126,29 +119,24 @@ It checks screen contents, cursor positions, literal paths, permission errors,
 external changes, search, repeated use, transient edits, unsaved source text,
 fixture integrity and clean shutdown.
 
-### Test the consumer before publishing
+### Test direct installation
 
-`tests/integration.sh` copies the reference flake, lock, hosts, modules and
-encrypted secrets to a temporary directory. It applies the diff with
-`url = "path:/absolute/path/to/tree.hx";` derived from this checkout,
-locks that copy and compares all other lock nodes with the original. It
-evaluates the viva Home Manager assertions, plugins, cog link and init file.
-It performs no activation. Rerun it after source edits to refresh the local
-input hash.
+`tests/integration.sh` works on a temporary copy of the reference flake.
+It tests the plugin set above, checks the lock file and viva Home Manager
+assertions, and builds the resolved cog without activation. The default
+uses local sources. The `github` mode fetches the published snapshot, which
+can lag the local tests. The full PTY run needs the existing Steelix and
+other plugin outputs in the Nix store.
 
 ```bash
 hm=$(mktemp)
 bash tests/integration.sh "$HOME/.config/nix-config" > "$hm"
-cat "$hm"
-# Also test the evaluated init with its existing cogs and native watcher.
-# The referenced Steelix and dependency outputs must exist locally.
-"$py/bin/python3" tests/smoke.py "$out" "$hm"
+installed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$hm")
+bash tests/run.sh "$installed"
+"$py/bin/python3" tests/smoke.py "$installed" "$hm"
 rm "$hm"
+bash tests/integration.sh "$HOME/.config/nix-config" github
 ```
-
-After publishing, use the GitHub URL in the diff. From the consumer flake
-directory, run `nix flake lock` to add a new input or
-`nix flake update tree-hx` to refresh only that input. Check the lock diff.
 
 ## Limits and troubleshooting
 
@@ -156,10 +144,11 @@ directory, run `nix flake lock` to add a new input or
   `init.scm`, the cog link and `:log-open`. Restart after replacing the cog.
 - **Modified marker** — The pinned bindings expose neither a read-only
   scratch setter nor a clean-revision reset. Rendering marks the tree dirty.
-  Use `q` or open an entry to discard the scratch safely. If you edit it,
-  the next tree action restores the model and cancels that action. Repeat
-  the key. Native save and quit commands retain their normal behavior.
-  Switching away manually can leave the tree open. Return with `:tree`.
+  Opening a file keeps the tree alive for `Ctrl+o`. Helix may warn about
+  unsaved changes on exit. Return to the tree and press `q` to close it.
+  If you edit the tree, the next tree action restores the model and cancels
+  that action. Repeat the key. Native save and quit commands retain their
+  normal behavior.
 - **Key handling** — Steelix handles repeat-insert before local keymaps.
   A transparent Helix event filter consumes plain `.` only in the focused
   tree in normal mode. Other bindings use a document ID. A post-command
