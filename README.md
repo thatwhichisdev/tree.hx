@@ -1,10 +1,11 @@
-# tree.hx · v0.1.0
+# tree.hx · 0.2.0-dev
 
 Browse the Helix working directory in a searchable `*tree*` scratch document.
 The plugin uses the Steel filesystem and Helix APIs. It reads one directory
-at startup and lists branches as you expand them. It leaves the working
-directory and files untouched. There is no filesystem editing, Git integration,
-ignore-file processing, watcher, index or runtime installer.
+at startup and lists branches as you expand them. Browsing leaves the
+working directory and files untouched. This development version adds
+explicit creation of one empty file or directory at a time. There is no
+rename, move, delete, Git integration, watcher or project index.
 
 Tested on `nixosConfigurations.viva` (`aarch64-linux`) with the reference
 `nixos-unstable` lock, Steelix `6be323a8` (embedded Steel `b4c8eb61`) and
@@ -17,8 +18,6 @@ the command refreshes the existing tree. The plugin adds no global shortcut.
 The integration below assigns **Space o**.
 
 ```text
-Repo:    /home/me/project
-
 ▾ src/
   ▸ tests/
     main.rs
@@ -35,7 +34,8 @@ Repo:    /home/me/project
 | l | Expand a directory or select its first visible child |
 | . | Toggle dotfiles and hidden directories, initially shown |
 | r | Reread visible expanded directories and restore selection |
-| q | Close the tree and return to the previous document if still live |
+| o / O | Start one new entry below / above the cursor in insert mode |
+| q | Cancel a draft, otherwise close the tree and return to the previous live document |
 
 After opening a file, press **Ctrl+o** to jump back to the selected row.
 Helix keeps its native jump history, so later jumps may take more than one
@@ -43,10 +43,37 @@ press to unwind. Use **q** in the tree to close it explicitly.
 
 Use native movement, selections and `/`, `n`, `N`. Search sees only rendered
 rows. Actions use the primary cursor. After a refresh, a missing entry falls
-back to its nearest visible ancestor or a nearby entry. Headers and messages
-have no entry action. Directories sort first, then other entries, each group
-in case-sensitive lexical order. Expansion is remembered by absolute path
+back to its nearest visible ancestor or a nearby entry. Directories sort first,
+then other entries. Each group uses case-sensitive lexical order.
+Expansion is remembered by absolute path
 until you change roots or reload the configuration.
+
+## Create one entry
+
+1. Select a file and press **o** for the line below or **O** for the line
+   above. The new entry belongs to the selected file's directory.
+2. Type a name such as `notes.md` for an empty file or `notes/` for a directory.
+3. Press **Esc**, type **:w!** or **:write!**, then press **Enter**.
+   The tree refreshes, sorts the entries and selects the new path. Creating
+   a dotfile also turns on hidden entries.
+
+On an expanded directory, **o** inserts its first child. **O** inserts a
+sibling above it. Both keys create siblings on a collapsed directory.
+On `(empty)` or `(hidden entries only)`, either key creates a child there.
+
+While a draft is active, **:** opens a tree-local confirmation prompt.
+It accepts only `w!`, `write!` and `q` without arguments. **Esc** dismisses
+the prompt. Press **q** in normal mode to discard the draft. If the name
+is rejected, correct it in insert mode or cancel. Ordinary buffers keep
+Helix's native commands.
+
+The parent is fixed when insertion begins. Changing indentation cannot
+move the entry. Use a single name. Empty or whitespace-only names, `.`,
+`..`, embedded slashes, control characters, multiple lines and edits to
+other rows are rejected. Existing names, including hidden and broken
+links, are reserved. The exclamation mark never authorizes overwriting.
+Files use exclusive creation. Steel's directory creation and parent checks
+are separate operations, so avoid concurrent changes to parent directories.
 
 ## Nix integration
 
@@ -58,7 +85,8 @@ and its Home Manager module enabled, use an attribute set for
 
 In the reference `modules/helix.nix`, keep the existing Xit derivation and
 replace the plugin list with this block. The pin installs the published
-v0.1.0 snapshot. For changes in this checkout, use the local path below.
+v0.1.0 snapshot, which predates entry creation. Use the local path below
+to try the development version.
 
 ```nix
 plugins = {
@@ -117,7 +145,9 @@ test starts outside the checkout with isolated HOME, XDG directories and
 STEEL_HOME. It loads only the installed cog and a Space o binding by default.
 It checks screen contents, cursor positions, literal paths, permission errors,
 external changes, search, repeated use, transient edits, unsaved source text,
-fixture integrity and clean shutdown.
+fixture integrity during browsing and clean shutdown. Creation tests then
+exercise both write forms, cancellation, conflicts and ordinary file saves
+in the same disposable fixture.
 
 ### Test direct installation
 
@@ -146,12 +176,12 @@ bash tests/integration.sh "$HOME/.config/nix-config" github
   scratch setter nor a clean-revision reset. Rendering marks the tree dirty.
   Opening a file keeps the tree alive for `Ctrl+o`. Helix may warn about
   unsaved changes on exit. Return to the tree and press `q` to close it.
-  If you edit the tree, the next tree action restores the model and cancels
-  that action. Repeat the key. Native save and quit commands retain their
-  normal behavior.
+  Outside a draft, the next tree action discards transient edits and
+  cancels that action. Repeat the key to continue.
 - **Key handling** — Steelix handles repeat-insert before local keymaps.
   A transparent Helix event filter consumes plain `.` only in the focused
-  tree in normal mode. Other bindings use a document ID. A post-command
+  tree in normal mode. It also reads the confirmation during a draft.
+  Other bindings use a document ID. A post-command
   hook retires the scratch before configuration or workspace trust reloads
   invalidate Steel state. Close the tree before an external config reload.
 - **Unavailable paths** — Fix permissions or refresh with `r`. Links

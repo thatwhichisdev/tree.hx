@@ -15,6 +15,7 @@
 (keymap (buffer label)
   (normal (ret ":tree-enter") (tab ":tree-toggle")
           (h ":tree-left") (l ":tree-right")
+          (o "open_below") (O "open_above")
           (r ":tree-refresh") (q ":tree-quit")))
 
 (define scratch #f)
@@ -25,6 +26,7 @@
 (define cache (hash))
 (define rows '())
 (define expected "")
+(define pending #f)
 
 (define (current) (editor->doc-id (editor-focus)))
 (define (live?) (and scratch (editor-doc-exists? scratch) (not (editor-document->path scratch))))
@@ -37,16 +39,31 @@
   (define pos (text.rope-line->char (rope) i))
   (set-current-selection-object! (range->selection (range pos pos))))
 
-(define (paint! i)
+(define (replace-text! content)
   (when (focused?)
     (define size (text.rope-len-chars (rope)))
-    (unless (equal? expected (text.rope->string (rope)))
+    (unless (equal? content (text.rope->string (rope)))
       (if (= size 0)
-          (insert_string expected)
+          (insert_string content)
           (begin
             (set-current-selection-object! (range->selection (range 0 size)))
-            (replace-selection-with expected))))
-    (select-row! i)))
+            (replace-selection-with content))))))
+
+(define (paint! i)
+  (replace-text! expected)
+  (select-row! i))
+
+(define (begin-create! i below?)
+  (define d (start-draft rows i below?))
+  (define pos (string-length (draft-prefix d)))
+  (replace-text! (string-append (draft-prefix d) (draft-suffix d)))
+  (set! pending d)
+  (set-current-selection-object! (range->selection (range pos pos))))
+
+(define (cancel-create!)
+  (define i (draft-index pending))
+  (set! pending #f)
+  (paint! i))
 
 (define (redraw! path i)
   ;; Keep listings only while visible. Reopening a branch reads it afresh.
@@ -66,6 +83,20 @@
 (define (refresh! path i)
   (set! cache (hash))
   (redraw! path i))
+
+(define (save-draft! d)
+  (define item (draft-entry d (text.rope->string (rope))))
+  (create-entry! root item)
+  (set! pending #f)
+  (when (starts-with? (entry-name item) ".") (set! hidden? #t))
+  (refresh! (entry-path item) (draft-index d))
+  (set-status! (string-append "Created " (entry-name item))))
+
+(define (confirm! input)
+  (with-handler report
+    (cond [(member input '("w!" "write!")) (save-draft! pending)]
+          [(equal? input "q") (cancel-create!)]
+          [else (set-error! "tree: use :w! to create or q to cancel")])))
 
 (define (leave!)
   (when (focused?)
@@ -91,9 +122,10 @@
            (set! scratch (current))
            (set-scratch-buffer-name! "*tree*")
            (*reverse-buffer-map-insert* (doc-id->usize scratch) label)
-           (listen-for-dot!))])
+           (listen-for-tree-keys!))])
   (when (focused?)
-    (define i (if (null? rows) 2 (index)))
+    (set! pending #f)
+    (define i (if (null? rows) 0 (index)))
     (define here (row-at rows i))
     (refresh! (and here (row-path here)) i)))
 
@@ -126,10 +158,14 @@
   (when (focused?)
     (with-handler report
       (let ([i (index)])
-        (if (stale? expected (text.rope->string (rope)))
-            (begin (paint! (restore-index rows #f i))
-                   (set-status! "tree: discarded transient edits; action cancelled"))
-            (act action i (row-at rows i)))))))
+        (cond [pending
+               (if (eq? action 'quit)
+                   (cancel-create!)
+                   (set-status! "tree: use :w! to create or q to cancel"))]
+              [(stale? expected (text.rope->string (rope)))
+               (paint! (restore-index rows #f i))
+               (set-status! "tree: discarded transient edits; action cancelled")]
+              [else (act action i (row-at rows i))])))))
 
 (define (tree-enter) (dispatch 'enter))
 (define (tree-toggle) (dispatch 'toggle))
@@ -139,10 +175,31 @@
 (define (tree-refresh) (dispatch 'refresh))
 (define (tree-quit) (dispatch 'quit))
 
+;; Let native o/O enter insert mode. Accept exactly one inserted blank line
+;; and verify every original row before assigning a destination.
+(define (after-open! below?)
+  (define at (index))
+  (define lines (split-many (text.rope->string (rope)) "\n"))
+  (with-handler
+   (lambda (err)
+     (normal_mode)
+     (set! pending #f)
+     (paint! (restore-index rows #f at))
+     (report err))
+   (begin
+     (unless (and (not pending)
+                  (= (length lines) (+ 1 (length rows)))
+                  (equal? (trim (list-ref lines at)) "")
+                  (equal? (append (take lines at) (drop lines (+ at 1))) (map row-label rows)))
+       (error "Create one entry at a time"))
+     (begin-create! (if below? (- at 1) at) below?))))
+
 ;; Refreshing the configuration destroys Steel's document handles and keymaps.
 ;; Retire our scratch first so it cannot become an orphaned modified buffer.
 (register-hook 'post-command
   (lambda (name)
+    (when (and (member name '("open_below" "open_above")) (focused?))
+      (after-open! (equal? name "open_below")))
     (when (and (member name '("config-reload" "workspace-trust" "workspace-untrust" "workspace-exclude"))
                (live?))
       (unless (focused?)
@@ -151,14 +208,38 @@
       (leave!))))
 
 ;; Helix handles repeat-insert before consulting normal-mode keymaps.
-;; This transparent event filter leaves rendering and all other input to Helix.
-(define (listen-for-dot!)
+;; While editing a new entry, read the confirmation synchronously. Pushing
+;; an asynchronous prompt here can let fast keystrokes reach the editor.
+(define (listen-for-tree-keys!)
+  (define input #f)
+  (define (show! value)
+    (set! input value)
+    (set-status! (if input (string-append ":" input) "")))
+  (define (read-key! event)
+    (define ch (ui.key-event-char event))
+    (cond [(ui.key-event-escape? event) (show! #f)]
+          [(ui.key-event-enter? event)
+           (define command input)
+           (show! #f)
+           (confirm! command)]
+          [(ui.key-event-backspace? event)
+           (show! (and (> (string-length input) 0)
+                       (substring input 0 (- (string-length input) 1))))]
+          [ch (show! (string-append input (string ch)))]
+          [else (show! #f)]))
   (define (handle id event)
     (cond [(or (not (live?)) (not (= (doc-id->usize id) (doc-id->usize scratch))))
            ui.event-result/ignore-and-close]
+          [(not (and (focused?) (equal? (editor-mode) 'normal)))
+           (set! input #f)
+           ui.event-result/ignore]
+          [(not (ui.key-event? event)) ui.event-result/ignore]
+          [(and pending input) (read-key! event) ui.event-result/consume]
+          [(and pending (equal? (ui.key-event-char event) #\:))
+           (show! "")
+           ui.event-result/consume]
           [(and (equal? (ui.key-event-char event) #\.)
-                (= (ui.key-event-modifier event) 0)
-                (focused?) (equal? (editor-mode) 'normal))
+                (= (ui.key-event-modifier event) 0))
            (tree-hidden)
            ui.event-result/consume]
           [else ui.event-result/ignore]))

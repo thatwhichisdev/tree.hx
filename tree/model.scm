@@ -1,8 +1,13 @@
 (provide entry entry-path entry-kind entry-name row-path row-kind row-depth row-label
+         start-draft draft-prefix draft-suffix draft-index draft-entry
          display-name flatten-tree render stale? row-at restore-index child-index toggle)
 
 (struct entry (path kind name) #:transparent)
-(struct row (path kind depth label) #:transparent)
+(struct row (path kind depth parent label) #:transparent)
+
+(define (control? c)
+  (define n (char->integer c))
+  (or (< n 32) (and (>= n 127) (< n 160)) (= n 8232) (= n 8233)))
 
 (define (display-name name)
   (string-join
@@ -12,7 +17,7 @@
                 [(= n 13) "\\r"]
                 [(= n 9) "\\t"]
                 [(= n 92) "\\\\"]
-                [(or (< n 32) (and (>= n 127) (< n 160)) (= n 8232) (= n 8233))
+                [(control? c)
                  (string-append "\\u{" (number->string n 16) "}")]
                 [else (string c)]))
         (string->list name)) ""))
@@ -27,7 +32,7 @@
       (hash-remove expanded path)
       (hash-insert expanded path #t)))
 
-;; A failed read returns #f. Neither headers nor messages have actionable paths.
+;; A failed read returns #f. Placeholder rows retain their containing directory.
 (define (flatten-tree root expanded hidden? reader)
   (define (visible? e) (or hidden? (not (starts-with? (entry-name e) "."))))
   (define (children path depth)
@@ -44,15 +49,14 @@
                        (display-name (entry-name e))
                        (cond [dir? "/"] [(eq? kind 'link) " @"]
                              [(eq? kind 'other) " [special]"] [else ""])))
-      (cons (row p kind depth label) (if open? (children p (+ depth 1)) '())))
+      (cons (row p kind depth path label) (if open? (children p (+ depth 1)) '())))
     (if (null? visible)
-        (list (row #f 'message depth
+        (list (row #f (if items 'message 'unavailable) depth path
                    (string-append indent "  " (cond [(not items) "(unavailable)"]
                                                     [(null? items) "(empty)"]
                                                     [else "(hidden entries only)"]))))
         (apply append (map visit visible))))
-  (cons (row #f 'header -1 (string-append "Repo:    " (display-name root)))
-        (cons (row #f 'spacer -1 "") (children root 0))))
+  (children root 0))
 
 (define (render rows) (string-join (map row-label rows) "\n"))
 (define (stale? expected actual) (not (string=? expected actual)))
@@ -74,7 +78,7 @@
             [else (loop (cdr rest) (+ i 1))])))
   (define (nearest)
     (let loop ([rest rows] [i 0] [best #f])
-      (cond [(null? rest) (or best 2)]
+      (cond [(null? rest) (or best 0)]
             [(and (row-path (car rest))
                   (or (not best) (< (abs (- i old-index)) (abs (- best old-index)))))
              (loop (cdr rest) (+ i 1) i)]
@@ -83,3 +87,40 @@
     (if (or (not p) (equal? p "/") (equal? p ""))
         (nearest)
         (or (locate p) (loop (parent-name p))))))
+
+;; Only the gap between these two immutable strings is editable. The parent
+;; comes from the original row, never from indentation or the typed name.
+(struct draft (parent index prefix suffix) #:transparent)
+
+(define (start-draft rows i below?)
+  (define here (row-at rows i))
+  (define placeholder? (not (row-path here)))
+  (define at (if (and below? (not placeholder?)) (+ i 1) i))
+  (define next (row-at rows at))
+  ;; Directly below an expanded directory is its first child position.
+  (define inside? (and below? next (> (row-depth next) (row-depth here))))
+  (define anchor (if inside? next here))
+  (when (eq? (row-kind anchor) 'unavailable) (error "Directory unavailable"))
+  (define before (take rows at))
+  (define after (drop rows (if (and next (not (row-path next))) (+ at 1) at)))
+  (draft (row-parent anchor) i
+         (string-append (if (null? before) "" (string-append (render before) "\n"))
+                        (make-string (+ 2 (* 2 (row-depth anchor))) #\space))
+         (if (null? after) "" (string-append "\n" (render after)))))
+
+(define (draft-entry d text)
+  (define start (string-length (draft-prefix d)))
+  (define end (- (string-length text) (string-length (draft-suffix d))))
+  (unless (and (<= start end) (starts-with? text (draft-prefix d))
+               (ends-with? text (draft-suffix d)))
+    (error "Only edit the new name"))
+  (define raw (substring text start end))
+  (define dir? (ends-with? raw "/"))
+  (define name (if dir? (substring raw 0 (- (string-length raw) 1)) raw))
+  (when (or (equal? (trim name) "") (member name '("." ".."))
+            (string-contains? name "/")
+            (not (null? (filter control? (string->list name)))))
+    (error "Enter one name, optionally ending in /"))
+  (define parent (draft-parent d))
+  (entry (string-append parent (if (equal? parent "/") "" "/") name)
+         (if dir? 'dir 'file) name))

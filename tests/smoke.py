@@ -53,9 +53,7 @@ def exercise(fd):
     send("uu", "SOURCE", absent="KSOURCE")
     send("iKEEP\x1b", "KEEPSOURCE")
     send(":tree\r", "*tree*", "▸ alpha/", "nested")
-    assert screen.display[0].rstrip().endswith("Repo:    " + str(Path.cwd()))
-    assert screen.display[1].strip() == "2"
-    assert screen.cursor.y == 2
+    assert screen.cursor.y == 0 and "Repo:" not in screen.display[0]
     send(":tree\r", ".dot", "alpha/")
     send("l", "▾ alpha/", "alpha/")
     send("l", row="nested/")
@@ -73,9 +71,7 @@ def exercise(fd):
     send(".", ".dot", "nested/")
     send("i.BAD\x1b", ".BAD")
     send("\r", "action cancelled", "nested/", ".BAD")
-    send("gg\r", "*tree*", str(Path.cwd()))
-    send("j\r", "*tree*")
-    assert screen.cursor.y == 1
+    send("gg", "*tree*", "alpha/")
     send("q", "KEEPSOURCE", absent="*tree*")
     send(":tree-quit\r", "KEEPSOURCE")
     send("h", row="KEEPSOURCE")
@@ -125,7 +121,82 @@ def exercise(fd):
     send(":tree\r", "*tree*")
     send(":buffer-close original\r", "*tree*")
     send("q", "LITERAL FILE", absent="*tree*")
+    exercise_creation(send, screen)
     os.write(fd, b":qa\r")
+
+
+def exercise_creation(send, screen):
+    send(":tree\r", "▸ alpha/", "alpha/")
+    send("O", "INS")
+    assert screen.cursor.y == 0
+    send("new folder/\x1b", "NOR", "new folder/")
+    assert not Path("new folder").exists()
+    send(":write!\r", "Created new folder", "▸ new folder/")
+    assert Path("new folder").is_dir()
+    send("l", "(empty)", "new folder/")
+    send("j", row="(empty)")
+    send("o-α name.txt\x1b", "NOR", "-α name.txt")
+    target = Path("new folder/-α name.txt")
+    assert not target.exists()
+    send(":w! another\r", "use :w!", "-α name.txt")
+    assert not Path("another").exists()
+    send(":w\r", "use :w!", "-α name.txt")
+    assert not target.exists()
+    send(":w!\r", "Created -α name.txt", "-α name.txt")
+    assert target.read_bytes() == b""
+
+    # The row below the last child still belongs to the nested directory.
+    send("osecond/\x1b", row="second/")
+    send(":w!\r", "Created second", "▸ second/")
+    assert Path("new folder/second").is_dir()
+    send("O../outside\x1b", row="../outside")
+    send(":w!\r", "Enter one name")
+    send("q", "▸ second/", absent="../outside")
+    assert not Path("outside").exists()
+    send("oone\rtwo\x1b", row="two")
+    send(":write!\r", "Enter one name")
+    send("q", "▸ second/", absent="two")
+    assert not Path("new folder/one").exists()
+    send("odraft\x1b", row="draft")
+    send("kiBAD\x1b", "BAD")
+    send(":w!\r", "Only edit the new name")
+    send("q", "▸ second/", absent="BAD")
+    assert not Path("new folder/draft").exists()
+
+    # Collision at confirmation time must preserve the newly arrived file.
+    send("oexisting\x1b", row="existing")
+    Path("new folder/existing").write_text("KEEP")
+    send(":w!\r", "Already exists")
+    assert Path("new folder/existing").read_text() == "KEEP"
+    send("q", "▸ second/", absent="existing")
+    send("ojump\x1b", row="jump")
+    Path("new folder").rename("saved")
+    Path("new folder").symlink_to("alpha")
+    send(":w!\r", "changed type")
+    assert not Path("alpha/jump").exists()
+    send("q", "▸ second/", absent="jump")
+    send("r", "new folder @")
+    send("gg", row="alpha/")
+    send("ocycle/\x1b", row="cycle/")
+    send(":w!\r", "Already exists")
+    send("q", "cycle @", absent="cycle/")
+    send(".", "alpha/", absent=".dot")
+    send("O.dot\x1b", row=".dot")
+    send(":write!\r", "Already exists")
+    send("q", "alpha/", absent=".dot")
+    send("O.hidden\x1b", row=".hidden")
+    send(":w!\r", "Created .hidden", ".hidden")
+    assert Path(".hidden").is_file()
+    send("ge", row="swap @")
+    send("ofirst.txt\x1b", row="first.txt")
+    send(":w!\r", "Created first.txt", "first.txt")
+    assert Path("first.txt").read_bytes() == b""
+    send("\r", "first.txt", absent="*tree*")
+    send("iNORMAL SAVE\x1b", "NORMAL SAVE")
+    send(":w!\r", "NORMAL SAVE", absent="[+]")
+    assert Path("first.txt").read_text().strip() == "NORMAL SAVE"
+    send("\x0f", "*tree*", "first.txt")
+    send("q", "LITERAL FILE", absent="*tree*")
 
 
 def main(home, cog):

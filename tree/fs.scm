@@ -1,5 +1,5 @@
 (require "model.scm")
-(provide read-entries check-path)
+(provide read-entries check-path create-entry!)
 
 (define (kind item)
   (cond [(read-dir-entry-is-symlink? item) 'link]
@@ -32,3 +32,15 @@
             [(not (equal? path (read-dir-entry-path item))) (loop)]
             [(not (eq? expected (kind item))) (error "Entry changed type" path)]
             [else #t]))))
+
+(define (create-entry! root item)
+  (define path (entry-path item))
+  (define parent (parent-name path))
+  (unless (equal? root (canonicalize-path root)) (error "Working directory changed"))
+  (check-path root parent 'dir)
+  ;; Include hidden entries, broken symlinks and special files in the check.
+  (when (member path (map entry-path (read-entries parent)))
+    (error "Already exists" path))
+  (if (eq? (entry-kind item) 'dir)
+      (create-directory! path)
+      (close-output-port (open-output-file path #:exists 'error))))
