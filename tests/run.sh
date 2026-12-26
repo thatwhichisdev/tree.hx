@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-out=$(realpath "$1")
-tests=$(realpath "$(dirname "$0")")
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export HOME="$tmp" STEEL_HOME="$tmp/steel"
-mkdir -p "$STEEL_HOME/cogs" "$tmp/fixture/dir"
-ln -s "$out" "$STEEL_HOME/cogs/tree"
+export STEEL_HOME="$tmp/steel"
+mkdir -p "$STEEL_HOME/cogs" "$tmp/fixture/paths/dir"
+ln -s "$repo" "$STEEL_HOME/cogs/tree"
+ln -s "$repo/tests" "$STEEL_HOME/cogs/tests"
+
 cd "$tmp/fixture"
-touch -- dir/leaf $'-α :q!\nfile'
-ln -s nowhere broken
-ln -s . cycle
-ln -s dir link
-mkfifo pipe
-steel "$tests/model.steel"
+touch paths/dir/leaf "paths/"$'-α :q!\nfile'
+ln -s nowhere paths/broken
+ln -s . paths/cycle
+ln -s dir paths/link
+mkfifo paths/pipe
+steel "$repo/tests/run.scm"

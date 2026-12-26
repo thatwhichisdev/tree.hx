@@ -111,62 +111,21 @@ assignment with `tree = /absolute/path/to/tree.hx;` and use impure evaluation
 for a path outside the consumer flake. For a published release, replace
 `rev` with `tag = "vX.Y.Z";` using an existing tag. Set `hash = pkgs.lib.fakeHash;`,
 build once and copy the reported actual hash. Update both the pin and hash
-for each release. The standalone `package.nix` remains available for tests.
+for each release. The standalone `package.nix` filters out the test modules.
 
-## Build and verify locally
+## Run the tests
 
-Run from this checkout as a regular user. Local tests need no published
-tree.hx repository. The offline commands assume the reference flake inputs
-and build dependencies are cached. Use the pinned Steelix on PATH, Steel CLI
-(tested with 0.8.2), Bash, Python 3 and pyte for the PTY checks.
+From the checkout, run `bash tests/run.sh` with the Steel CLI on PATH.
+The runner creates a temporary cog directory and filesystem fixtures, then
+runs all feature tests in one Steel process. Each `tests/test-*.scm` module
+exports a test function called by `tests/run.scm`. Shared assertions and
+fixtures live in `tests/test-support.scm`.
 
-```bash
-out=$(nix build --offline --impure --no-link --print-out-paths \
-  --expr '
-  let
-    f = builtins.getFlake (toString ~/.config/nix-config);
-    pkgs = import f.inputs.nixpkgs { system = builtins.currentSystem; overlays = [ f.inputs.helix-plugins.overlays.default ]; };
-  in import ./package.nix { inherit (pkgs.helixPlugins) buildHelixPlugin; }')
-find "$out" -type f -printf '%P\n' | sort
-bash tests/run.sh "$out"
+The suite exercises the tree model and filesystem operations directly.
+Steel CLI 0.8.2 skips the empty-file creation check because it lacks
+`#:exists 'error`. The check runs automatically on Steel builds that support
+exclusive creation. File naming and collision checks run on both versions.
 
-# Obtain a test-only Python environment without changing the user profile.
-py=$(nix build --no-link --print-out-paths --impure \
-  --expr '
-  let p = (builtins.getFlake (toString ~/.config/nix-config)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
-  in p.python3.withPackages (ps: [ ps.pyte ])')
-hx --version
-"$py/bin/python3" tests/smoke.py "$out"
-```
-
-Expect `cog.scm`, `tree.scm`, `tree/fs.scm` and `tree/model.scm`.
-The model tests use an instrumented reader and real temporary files. The PTY
-test starts outside the checkout with isolated HOME, XDG directories and
-STEEL_HOME. It loads only the installed cog and a Space o binding by default.
-It checks screen contents, cursor positions, literal paths, permission errors,
-external changes, search, repeated use, transient edits, unsaved source text,
-fixture integrity during browsing and clean shutdown. Creation tests then
-exercise both write forms, cancellation, conflicts and ordinary file saves
-in the same disposable fixture.
-
-### Test direct installation
-
-`tests/integration.sh` works on a temporary copy of the reference flake.
-It tests the plugin set above, checks the lock file and viva Home Manager
-assertions, and builds the resolved cog without activation. The default
-uses local sources. The `github` mode fetches the published snapshot, which
-can lag the local tests. The full PTY run needs the existing Steelix and
-other plugin outputs in the Nix store.
-
-```bash
-hm=$(mktemp)
-bash tests/integration.sh "$HOME/.config/nix-config" > "$hm"
-installed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$hm")
-bash tests/run.sh "$installed"
-"$py/bin/python3" tests/smoke.py "$installed" "$hm"
-rm "$hm"
-bash tests/integration.sh "$HOME/.config/nix-config" github
-```
 
 ## Limits and troubleshooting
 
