@@ -3,11 +3,12 @@
 In tree.hx 0.2.0-dev, `:tree` opens the Helix working directory in a searchable
 `*tree*` scratch document. The root is implicit. You see its children first,
 then the contents of each directory you expand. Browsing leaves the working
-directory and files untouched. You can create one empty file or directory at a
-time. Use external tools for renaming, moving, deleting and Git operations.
+directory and files untouched. You can create or delete one entry at a time.
+Use external tools for renaming, moving and Git operations.
 
 [Installation](#installation) · [Usage](#usage) · [Create one
-entry](#create-one-entry) · [Git status](#git-status) · [Automatic refresh](#automatic-refresh) ·
+entry](#create-one-entry) · [Delete one entry](#delete-one-entry) ·
+[Git status](#git-status) · [Automatic refresh](#automatic-refresh) ·
 [Architecture](#architecture) · [Tests](#run-the-tests) ·
 [Troubleshooting](#limits-and-troubleshooting)
 
@@ -27,7 +28,7 @@ Helix `init.scm` and restart Helix.
 (require "tree/tree.scm")
 ```
 
-For Git colors, install [the query](../runtime/queries/tree-hx/highlights.scm)
+For Git and deletion colors, install [the query](../runtime/queries/tree-hx/highlights.scm)
 under `$XDG_CONFIG_HOME/helix/runtime/queries/tree-hx/highlights.scm`.
 The plugin registers the `tree-hx` language using Helix's bundled `diff`
 grammar. See [Nix integration](#nix-integration) for the query and theme settings.
@@ -55,6 +56,7 @@ For a shortcut, add `(o ":tree")` to your Space map in `init.scm`.
   | .                       | Toggle dotfiles and hidden directories, initially shown                           |
   | r                       | Reread visible expanded directories and restore selection                         |
   | o / O                   | Start one new entry below / above the cursor in insert mode                       |
+  | x then d                | Remove one whole row and wait for `:w` to delete it from disk                     |
   | q                       | Cancel a draft, otherwise close the tree and return to the previous live document |
 
 After opening a file, press **Ctrl+o** to jump back to the selected row. Helix
@@ -66,6 +68,24 @@ rows. Actions use the primary cursor. After a refresh, a missing entry falls
 back to its nearest visible ancestor or a nearby entry. Directories sort first,
 then other entries. Each group uses case-sensitive lexical order. Expansion is
 remembered by absolute path until you change roots or reload the configuration.
+
+## Delete one entry
+
+1. Move to a regular file or directory. Press **x** to select the whole line,
+   then **d** to remove it from the buffer. Check the path in the status line.
+2. Press **q** to cancel, or type **:w** and press **Enter** to delete the
+   entry permanently. The prompt also accepts `:write`, `:w!` and `:write!`.
+
+**Deleting a directory recursively removes everything inside it**, including
+hidden and collapsed entries. Links inside it are removed without following
+their targets. There is no trash or undo after saving. Partial lines, multiple
+selections, placeholders, links, special files and already deleted rows cannot
+be selected for deletion. Further edits prevent saving.
+
+Deleted rows return with a red `-` using the `diff.minus.tree` theme scope.
+Expand a deleted directory to browse its former children. The tree remembers
+deletions even outside Git until you close it or change roots. After reopening,
+only deletions still reported by Git appear.
 
 ## Git status
 
@@ -140,13 +160,13 @@ concurrent changes to parent directories.
 
 The plugin has four Scheme modules. The editor owns the session and supplies
 directory listings to the model. The model returns rows for display and
-validated entries for creation. Only the filesystem module creates paths.
+validated drafts. Only the filesystem module creates or deletes paths.
 
   | Module                              | Responsibility                                                                                |
   | ---                                 | ---                                                                                           |
   | [tree.scm](../tree.scm)             | Helix commands, document identity, key handling, session state, refresh and watcher callbacks |
   | [tree/model.scm](../tree/model.scm) | Entry and row data, sorting, filtering, expansion, rendering, selection and draft validation  |
-  | [tree/fs.scm](../tree/fs.scm)       | Steel directory iteration, path and type checks, collision detection and creation             |
+  | [tree/fs.scm](../tree/fs.scm)       | Directory iteration, path and type checks, creation and recursive deletion                    |
   | [tree/git.scm](../tree/git.scm)     | NUL-delimited Git status parsing, absolute paths, directory markers and deleted entries        |
 
 ### Opening and navigating
@@ -198,6 +218,19 @@ the editable line has shifted the cursor.
    calls `create-entry!`, which checks the canonical root, parent chain and full
    directory listing before creating the entry. On success the editor clears the
    draft and refreshes around the new path.
+
+### Deleting an entry
+
+The focused tree checks the selection against the original row before calling
+Helix's `delete_selection`. Saving verifies the entire remaining text and
+visible directory timestamps. `delete-entry!` checks the root and path types,
+records the subtree by parent path, then calls Steel's file or directory
+deletion primitive. Rendering merges live entries, the session's deleted
+entries and Git deletions in that order, keeping one row per path.
+
+Scanning and deleting a subtree runs synchronously and can pause the editor
+for large directories. Avoid concurrent changes. Checks and deletion are
+separate operations and a recursive failure can leave a partially removed tree.
 
 ## Nix integration
 
@@ -285,8 +318,8 @@ File naming and collision checks run on both versions.
   next tree action discards transient edits and cancels that action. Repeat the
   key to continue.
 - **Key handling** — Steelix handles repeat-insert before local keymaps. A
-  transparent Helix event filter consumes plain `.` only in the focused tree in
-  normal mode. It also reads the confirmation during a draft. Other bindings use
+  transparent Helix event filter handles plain `.` and `d` in the focused tree.
+  It also reads the confirmation during a draft. Other bindings use
   a document ID. A post-command hook retires the scratch before configuration or
   workspace trust reloads invalidate Steel state. Close the tree before an
   external config reload.

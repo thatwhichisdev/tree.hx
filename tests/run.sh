@@ -14,5 +14,7 @@ touch paths/dir/leaf "paths/"$'-α :q!\nfile'
 ln -s nowhere paths/broken
 ln -s . paths/cycle
 ln -s dir paths/link
+mkdir delete-links
+ln -s ../paths/dir delete-links/outside
 mkfifo paths/pipe
 steel "$repo/tests/run.scm"

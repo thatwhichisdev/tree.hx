@@ -7,6 +7,7 @@
 (require "tests/test-add-file.scm")
 (require "tests/test-add-directory.scm")
 (require "tests/test-paths.scm")
+(require "tests/test-delete.scm")
 
 (test-render)
 (test-git)
@@ -16,4 +17,5 @@
 (test-add-file)
 (test-add-directory)
 (test-paths)
+(test-delete)
 (displayln "tree.hx passed" (check-count) "checks")

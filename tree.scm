@@ -29,6 +29,7 @@
 (define hidden? #t)
 (define cache (hash))
 (define git #f)
+(define removed (hash))
 (define rows '())
 (define expected "")
 (define pending #f)
@@ -68,8 +69,11 @@
   (set! pending d)
   (set-current-selection-object! (range->selection (range pos pos))))
 
-(define (cancel-create!)
-  (define i (draft-index pending))
+(define (pending-index)
+  (if (deletion? pending) (deletion-index pending) (draft-index pending)))
+
+(define (cancel-draft!)
+  (define i (pending-index))
   (set! pending #f)
   (paint! i))
 
@@ -94,7 +98,7 @@
           (listing (stamp dir) (with-handler (lambda (err) (report err) #f) (read-entries dir)))))
     (set! next (hash-insert next dir current-listing))
     (listing-entries current-listing))
-  (set! rows (flatten-tree root expanded hidden? read-visible git))
+  (set! rows (flatten-tree root expanded hidden? read-visible git removed))
   (set! cache next)
   (set! expected (render rows))
   (paint! (restore-index rows path i)))
@@ -104,7 +108,7 @@
   (redraw! path i))
 
 (define (refresh-changed!)
-  (define i (if pending (draft-index pending) (index)))
+  (define i (if pending (pending-index) (index)))
   (define here (row-at rows i))
   (when (or pending (stale? expected (text.rope->string (rope))))
     (when pending (set-status! "tree: discarded draft after filesystem change"))
@@ -164,15 +168,28 @@
   (refresh! (entry-path item) (draft-index d))
   (set-status! (string-append "Created " (entry-name item))))
 
+(define (save-delete! d)
+  (define here (deletion-row d))
+  (unless (equal? (deletion-text d) (text.rope->string (rope)))
+    (error "Only delete one whole line"))
+  (when (listing-changed?) (error "Directory changed, refresh the tree"))
+  (set! removed (delete-entry! root here removed))
+  (set! pending #f)
+  (refresh! (row-path here) (deletion-index d))
+  (set-status! (string-append "Deleted " (display-name (row-path here)))))
+
 (define (confirm! input)
   (with-handler report
-    (cond [(member input '("w!" "write!")) (save-draft! pending)]
-          [(equal? input "q") (cancel-create!)]
-          [else (set-error! "tree: use :w! to create or q to cancel")])))
+    (cond [(and (deletion? pending) (member input '("w" "write" "w!" "write!")))
+           (save-delete! pending)]
+          [(member input '("w!" "write!")) (save-draft! pending)]
+          [(equal? input "q") (cancel-draft!)]
+          [else (set-error! (draft-help))])))
 
 (define (leave!)
   (when (focused?)
     (set! watcher #f)
+    (set! removed (hash))
     (pop-last-component-by-name! label)
     (hx.buffer-close!)
     (when (and previous (editor-doc-exists? previous))
@@ -190,6 +207,7 @@
     (set! root cwd)
     (set! expanded (hash))
     (set! rows '()))
+  (unless (and (live?) watcher) (set! removed (hash)))
   (cond [(live?) (unless (focused?) (editor-switch-action! scratch (Action/Replace)))]
         [else
          (hx.new)
@@ -238,8 +256,8 @@
       (let ([i (index)])
         (cond [pending
                (if (eq? action 'quit)
-                   (cancel-create!)
-                   (set-status! "tree: use :w! to create or q to cancel"))]
+                   (cancel-draft!)
+                   (set-status! (draft-help)))]
               [(stale? expected (text.rope->string (rope)))
                (paint! (restore-index rows #f i))
                (set-status! "tree: discarded transient edits; action cancelled")]
@@ -252,6 +270,26 @@
 (define (tree-hidden) (dispatch 'hidden))
 (define (tree-refresh) (dispatch 'refresh))
 (define (tree-quit) (dispatch 'quit))
+
+(define (draft-help)
+  (if (deletion? pending)
+      (let ([here (deletion-row pending)])
+        (string-append "tree: :w to delete " (if (eq? (row-kind here) 'dir) "recursively " "")
+                       (display-name (row-path here)) " or q to cancel"))
+      "tree: use :w! to create or q to cancel"))
+
+(define (begin-delete!)
+  (define selection (current-selection-object))
+  (define span (selection->primary-range selection))
+  (define from (range->from span))
+  (unless (and (= (length (selection->ranges selection)) 1)
+               (not (stale? expected (text.rope->string (rope)))))
+    (error "Select one line in an unchanged tree"))
+  (define d (start-delete rows (text.rope-char->line (rope) from)
+                          expected from (range->to span)))
+  (delete_selection)
+  (set! pending d)
+  (set-status! (draft-help)))
 
 ;; Let native o/O enter insert mode. Accept exactly one inserted blank line
 ;; and verify every original row before assigning a destination.
@@ -286,7 +324,7 @@
       (leave!))))
 
 ;; Helix handles repeat-insert before consulting normal-mode keymaps.
-;; While editing a new entry, read the confirmation synchronously. Pushing
+;; Start deletion and read confirmations synchronously. Pushing
 ;; an asynchronous prompt here can let fast keystrokes reach the editor.
 (define (listen-for-tree-keys!)
   (define (show! value)
@@ -307,6 +345,12 @@
   (define (handle id event)
     (cond [(or (not (live?)) (not (= (doc-id->usize id) (doc-id->usize scratch))))
            ui.event-result/ignore-and-close]
+          [(and (focused?) (not pending) (ui.key-event? event)
+                (member (editor-mode) '(normal select))
+                (equal? (ui.key-event-char event) #\d)
+                (= (ui.key-event-modifier event) 0))
+           (with-handler report (begin-delete!))
+           ui.event-result/consume]
           [(not (and (focused?) (equal? (editor-mode) 'normal)))
            (set! prompt #f)
            ui.event-result/ignore]

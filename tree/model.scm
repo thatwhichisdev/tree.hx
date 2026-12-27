@@ -1,6 +1,7 @@
 (require "git.scm")
 (provide entry entry-path entry-kind entry-name row-path row-kind row-depth row-label
          start-draft draft-prefix draft-suffix draft-index draft-entry
+         start-delete deletion? deletion-text deletion-index deletion-row
          display-name flatten-tree render stale? row-at restore-index child-index toggle)
 
 (struct entry (path kind name) #:transparent)
@@ -36,25 +37,35 @@
       (hash-insert expanded path #t)))
 
 ;; A failed read returns #f. Placeholder rows retain their containing directory.
-(define (flatten-tree root expanded hidden? reader [git #f])
+(define (flatten-tree root expanded hidden? reader [git #f] [removed (hash)])
   (define (visible? e) (or hidden? (not (starts-with? (entry-name e) "."))))
-  (define (prefix path)
+  (define (prefix path kind)
     (define marker (git-marker git path))
-    (cond [(not git) ""]
+    (cond [(member kind '(deleted deleted-dir)) "-  "]
+          [(not git) ""]
           [(not marker) "   "]
           [(member marker '("+" "-")) (string-append marker "  ")]
           [else (string-append " " marker " ")]))
   (define (with-deletions path items)
+    (define local (if (hash-contains? removed path) (hash-get removed path) '()))
     (define missing (git-removed git path))
-    (if (or (not items) (null? missing))
+    (if (or (not items) (and (null? local) (null? missing)))
         items
-        (let ([present (map entry-path items)])
-          (append items
-                  (map (lambda (p)
-                         (entry p (if (null? (git-removed git p)) 'deleted 'deleted-dir)
-                                (substring p (if (equal? path "/") 1 (+ 1 (string-length path)))
-                                           (string-length p))))
-                       (filter (lambda (p) (not (member p present))) missing))))))
+        (let ([seen (hash)] [result '()])
+          (define (add! item)
+            (define p (entry-path item))
+            (unless (hash-contains? seen p)
+              (set! seen (hash-insert seen p #t))
+              (set! result (cons item result))))
+          (for-each add! items)
+          (for-each add! local)
+          (for-each
+           (lambda (p)
+             (add! (entry p (if (null? (git-removed git p)) 'deleted 'deleted-dir)
+                          (substring p (if (equal? path "/") 1 (+ 1 (string-length path)))
+                                     (string-length p)))))
+           missing)
+          result)))
   (define (children path depth [deleted? #f])
     (define items (with-deletions path (if deleted? '() (reader path))))
     (define visible (if items (sort (filter visible? items) before?) '()))
@@ -65,7 +76,7 @@
       (define dir? (directory? kind))
       (define open? (and dir? (hash-contains? expanded p)))
       (define label
-        (string-append (prefix p) indent (cond [open? "▾ "] [dir? "▸ "] [else "  "])
+        (string-append (prefix p kind) indent (cond [open? "▾ "] [dir? "▸ "] [else "  "])
                        (display-name (entry-name e))
                        (cond [dir? "/"] [(eq? kind 'link) " @"]
                              [(eq? kind 'other) " [special]"] [else ""])))
@@ -80,6 +91,18 @@
   (children root 0))
 
 (define (render rows) (string-join (map row-label rows) "\n"))
+
+;; Bind a single full-line selection to its original row, even when labels repeat.
+(struct deletion (index row text) #:transparent)
+(define (start-delete rows i text from to)
+  (define here (row-at rows i))
+  (unless (and here (member (row-kind here) '(file dir)))
+    (error "Select a live file or directory"))
+  (define start (if (= i 0) 0 (+ 1 (string-length (render (take rows i))))))
+  (define end (+ start (string-length (row-label here))))
+  (unless (and (= from start) (= to (if (= end (string-length text)) end (+ end 1))))
+    (error "Select one whole line with x"))
+  (deletion i here (string-append (substring text 0 from) (substring text to (string-length text)))))
 (define (stale? expected actual) (not (string=? expected actual)))
 
 (define (row-at rows index)

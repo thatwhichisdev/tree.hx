@@ -1,7 +1,7 @@
 (require "model.scm")
 (require "git.scm")
 (require-builtin steel/process)
-(provide read-entries check-path create-entry! read-git)
+(provide read-entries check-path create-entry! delete-entry! read-git)
 
 ;; Run on a worker thread. A missing Git executable, a non-repository root
 ;; or an unreadable status falls back to the plain filesystem tree.
@@ -32,6 +32,30 @@
               (loop (cons (entry (read-dir-entry-path item) (kind item) name) items))
               (loop items)))
         items)))
+
+;; Snapshot even collapsed children for browsing after recursive deletion.
+;; Directory entry types keep symlinks out of the traversal.
+(define (delete-entry! root here removed)
+  (define path (row-path here))
+  (define kind (row-kind here))
+  (define (remember! p k)
+    (define parent (parent-name p))
+    (define name (substring p (if (equal? parent "/") 1 (+ 1 (string-length parent)))
+                            (string-length p)))
+    (define siblings (if (hash-contains? removed parent) (hash-get removed parent) '()))
+    (define item (entry p (if (eq? k 'dir) 'deleted-dir 'deleted) name))
+    (set! removed (hash-insert removed parent (cons item siblings)))
+    (when (eq? k 'dir)
+      (for-each (lambda (child) (remember! (entry-path child) (entry-kind child)))
+                (read-entries p))))
+  (unless (and path (member kind '(file dir)) (not (equal? root path))
+               (equal? root (canonicalize-path root)))
+    (error "Invalid deletion target"))
+  (check-path root path kind)
+  (remember! path kind)
+  (when (eq? kind 'dir) (check-path root path kind))
+  (if (eq? kind 'dir) (delete-directory! path) (delete-file! path))
+  removed)
 
 ;; Recheck each component below the root before using a cached path.
 ;; file-metadata follows symlinks, whereas DirEntry.file_type does not.
