@@ -8,6 +8,11 @@ buildHelixPlugin {
     path = ./.;
     filter =
       path: type:
-      type == "directory" && baseNameOf path == "tree" || builtins.match ".*[.]scm" path != null;
+      type == "directory" && builtins.elem (baseNameOf path) [
+        "tree"
+        "runtime"
+        "queries"
+        "tree-hx"
+      ] || builtins.match ".*[.]scm" path != null;
   };
 }

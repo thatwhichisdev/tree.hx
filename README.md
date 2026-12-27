@@ -11,8 +11,8 @@ A searchable file tree for Helix with Steel.
 Run `:tree` to browse the working directory in a `*tree*` buffer. Expand folders
 as you go, search visible names with `/` and press Enter to open a file.
 
-The tree refreshes when the filesystem changes. You can also create an empty
-file or directory directly from the tree.
+The tree refreshes when the filesystem changes and highlights Git status.
+You can also create an empty file or directory directly from the tree.
 
 See the [plugin reference](docs/README.md) for installation, key bindings,
 entry creation, architecture and troubleshooting.

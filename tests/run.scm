@@ -1,5 +1,6 @@
 (require "tests/test-support.scm")
 (require "tests/test-render.scm")
+(require "tests/test-git.scm")
 (require "tests/test-expansion.scm")
 (require "tests/test-selection.scm")
 (require "tests/test-draft.scm")
@@ -8,6 +9,7 @@
 (require "tests/test-paths.scm")
 
 (test-render)
+(test-git)
 (test-expansion)
 (test-selection)
 (test-draft)

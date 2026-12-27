@@ -7,7 +7,7 @@ directory and files untouched. You can create one empty file or directory at a
 time. Use external tools for renaming, moving, deleting and Git operations.
 
 [Installation](#installation) · [Usage](#usage) · [Create one
-entry](#create-one-entry) · [Automatic refresh](#automatic-refresh) ·
+entry](#create-one-entry) · [Git status](#git-status) · [Automatic refresh](#automatic-refresh) ·
 [Architecture](#architecture) · [Tests](#run-the-tests) ·
 [Troubleshooting](#limits-and-troubleshooting)
 
@@ -26,6 +26,11 @@ Helix `init.scm` and restart Helix.
 ```scheme
 (require "tree/tree.scm")
 ```
+
+For Git colors, install [the query](../runtime/queries/tree-hx/highlights.scm)
+under `$XDG_CONFIG_HOME/helix/runtime/queries/tree-hx/highlights.scm`.
+The plugin registers the `tree-hx` language using Helix's bundled `diff`
+grammar. See [Nix integration](#nix-integration) for the query and theme settings.
 
 ## Usage
 
@@ -62,6 +67,29 @@ back to its nearest visible ancestor or a nearby entry. Directories sort first,
 then other entries. Each group uses case-sensitive lexical order. Expansion is
 remembered by absolute path until you change roots or reload the configuration.
 
+## Git status
+
+In a Git worktree, `:tree` displays staged and unstaged changes and untracked
+files. The marker and the entire label share a color. Outside Git, or when
+Git status is unavailable, the tree uses its plain layout.
+
+| Marker | Meaning | Theme scope |
+| --- | --- | --- |
+| `+` | New or untracked | `diff.plus.tree` |
+| `M` | Modified, conflicted or mixed directory | `diff.delta.tree` |
+| `~` | Rename destination reported by Git | `diff.delta.tree` |
+| `-` | Deleted | `diff.minus.tree` |
+
+Directories inherit their descendants' markers. A directory with different
+changes shows `M`. Expand it to see the individual paths. Deleted paths stay
+visible until Git clears the deletion. You can expand a deleted directory
+and browse its missing entries. Git omits empty untracked directories.
+An unstaged move can appear as a deletion and a new file.
+
+The markers are part of the searchable scratch text. The tree uses the
+original paths for navigation and creation. Editing an existing marker
+triggers the same validation as editing an existing filename.
+
 ## Automatic refresh
 
 Opening `:tree` starts a recursive watch on the Helix working directory. The
@@ -73,9 +101,13 @@ timestamps for the root and visible expanded branches to catch creates and
 removals. Collapsed directories are read when expanded. Changes while another
 buffer has focus are applied when you return to the tree.
 
-**An automatic refresh discards unfinished edits**, including a new entry and
+**A filesystem refresh discards unfinished edits**, including a new entry and
 its confirmation prompt. Start the entry again with **o** or **O**. Press **r**
 to force a refresh if the filesystem misses a notification.
+
+While the tree has focus, a worker checks Git status about every two seconds.
+A status-only update reuses cached directory listings and waits until a draft
+or transient edit is resolved.
 
 ## Create one entry
 
@@ -106,7 +138,7 @@ concurrent changes to parent directories.
 
 ## Architecture
 
-The plugin has three Scheme modules. The editor owns the session and supplies
+The plugin has four Scheme modules. The editor owns the session and supplies
 directory listings to the model. The model returns rows for display and
 validated entries for creation. Only the filesystem module creates paths.
 
@@ -115,6 +147,7 @@ validated entries for creation. Only the filesystem module creates paths.
   | [tree.scm](../tree.scm)             | Helix commands, document identity, key handling, session state, refresh and watcher callbacks |
   | [tree/model.scm](../tree/model.scm) | Entry and row data, sorting, filtering, expansion, rendering, selection and draft validation  |
   | [tree/fs.scm](../tree/fs.scm)       | Steel directory iteration, path and type checks, collision detection and creation             |
+  | [tree/git.scm](../tree/git.scm)     | NUL-delimited Git status parsing, absolute paths, directory markers and deleted entries        |
 
 ### Opening and navigating
 
@@ -182,6 +215,28 @@ the consumer flake. Keep any other plugins in the same attribute set.
 programs.helix.plugins = {
   tree = /absolute/path/to/tree.hx;
   inherit (pkgs.helixPlugins) helix-file-watcher;
+};
+```
+
+For highlighting, use the local package in the module's `let` block and
+pass it to Home Manager. The package includes the query and excludes tests.
+
+```nix
+tree = pkgs.callPackage /absolute/path/to/tree.hx/package.nix {
+  inherit (pkgs.helixPlugins) buildHelixPlugin;
+};
+```
+
+In the Home Manager module, use the active theme name in place of
+`truecolors-dark` if needed.
+
+```nix
+programs.helix.plugins.tree = tree;
+xdg.configFile."helix/runtime/queries/tree-hx".source = "${tree}/runtime/queries/tree-hx";
+programs.helix.themes.truecolors-dark = {
+  "diff.plus.tree" = "#50d880";
+  "diff.delta.tree" = "#ffcf4d";
+  "diff.minus.tree" = "#ff6262";
 };
 ```
 

@@ -1,3 +1,4 @@
+(require "git.scm")
 (provide entry entry-path entry-kind entry-name row-path row-kind row-depth row-label
          start-draft draft-prefix draft-suffix draft-index draft-entry
          display-name flatten-tree render stale? row-at restore-index child-index toggle)
@@ -22,9 +23,11 @@
                 [else (string c)]))
         (string->list name)) ""))
 
+(define (directory? kind) (or (eq? kind 'dir) (eq? kind 'deleted-dir)))
+
 (define (before? a b)
-  (define dir-a (eq? 'dir (entry-kind a)))
-  (define dir-b (eq? 'dir (entry-kind b)))
+  (define dir-a (directory? (entry-kind a)))
+  (define dir-b (directory? (entry-kind b)))
   (if (eq? dir-a dir-b) (string<? (entry-name a) (entry-name b)) dir-a))
 
 (define (toggle expanded path)
@@ -33,26 +36,44 @@
       (hash-insert expanded path #t)))
 
 ;; A failed read returns #f. Placeholder rows retain their containing directory.
-(define (flatten-tree root expanded hidden? reader)
+(define (flatten-tree root expanded hidden? reader [git #f])
   (define (visible? e) (or hidden? (not (starts-with? (entry-name e) "."))))
-  (define (children path depth)
-    (define items (reader path))
+  (define (prefix path)
+    (define marker (git-marker git path))
+    (cond [(not git) ""]
+          [(not marker) "   "]
+          [(member marker '("+" "-")) (string-append marker "  ")]
+          [else (string-append " " marker " ")]))
+  (define (with-deletions path items)
+    (define missing (git-removed git path))
+    (if (or (not items) (null? missing))
+        items
+        (let ([present (map entry-path items)])
+          (append items
+                  (map (lambda (p)
+                         (entry p (if (null? (git-removed git p)) 'deleted 'deleted-dir)
+                                (substring p (if (equal? path "/") 1 (+ 1 (string-length path)))
+                                           (string-length p))))
+                       (filter (lambda (p) (not (member p present))) missing))))))
+  (define (children path depth [deleted? #f])
+    (define items (with-deletions path (if deleted? '() (reader path))))
     (define visible (if items (sort (filter visible? items) before?) '()))
     (define indent (make-string (* 2 depth) #\space))
     (define (visit e)
       (define p (entry-path e))
       (define kind (entry-kind e))
-      (define dir? (eq? kind 'dir))
+      (define dir? (directory? kind))
       (define open? (and dir? (hash-contains? expanded p)))
       (define label
-        (string-append indent (cond [open? "▾ "] [dir? "▸ "] [else "  "])
+        (string-append (prefix p) indent (cond [open? "▾ "] [dir? "▸ "] [else "  "])
                        (display-name (entry-name e))
                        (cond [dir? "/"] [(eq? kind 'link) " @"]
                              [(eq? kind 'other) " [special]"] [else ""])))
-      (cons (row p kind depth path label) (if open? (children p (+ depth 1)) '())))
+      (cons (row p kind depth path label)
+            (if open? (children p (+ depth 1) (eq? kind 'deleted-dir)) '())))
     (if (null? visible)
         (list (row #f (if items 'message 'unavailable) depth path
-                   (string-append indent "  " (cond [(not items) "(unavailable)"]
+                   (string-append (if git "   " "") indent "  " (cond [(not items) "(unavailable)"]
                                                     [(null? items) "(empty)"]
                                                     [else "(hidden entries only)"]))))
         (apply append (map visit visible))))
@@ -92,7 +113,7 @@
 ;; comes from the original row, never from indentation or the typed name.
 (struct draft (parent index prefix suffix) #:transparent)
 
-(define (start-draft rows i below?)
+(define (start-draft rows i below? [git #f])
   (define here (row-at rows i))
   (define placeholder? (not (row-path here)))
   (define at (if (and below? (not placeholder?)) (+ i 1) i))
@@ -105,7 +126,7 @@
   (define after (drop rows (if (and next (not (row-path next))) (+ at 1) at)))
   (draft (row-parent anchor) i
          (string-append (if (null? before) "" (string-append (render before) "\n"))
-                        (make-string (+ 2 (* 2 (row-depth anchor))) #\space))
+                        (make-string (+ (if git 5 2) (* 2 (row-depth anchor))) #\space))
          (if (null? after) "" (string-append "\n" (render after)))))
 
 (define (draft-entry d text)

@@ -1,5 +1,20 @@
 (require "model.scm")
-(provide read-entries check-path create-entry!)
+(require "git.scm")
+(require-builtin steel/process)
+(provide read-entries check-path create-entry! read-git)
+
+;; Run on a worker thread. A missing Git executable, a non-repository root
+;; or an unreadable status falls back to the plain filesystem tree.
+(define (read-git root)
+  (define (git args)
+    (define cmd (command "git" (append (list "--no-optional-locks" "-C" root) args)))
+    (define child (Ok->value (spawn-process (with-stderr-piped (with-stdout-piped cmd)))))
+    (define output (read-port-to-string (child-stdout child)))
+    (and (equal? (Ok->value (wait child)) 0) output))
+  (with-handler (lambda (_) #f)
+    (define top (git '("rev-parse" "--show-toplevel")))
+    (define status (and top (git '("status" "--porcelain=v1" "-z" "--untracked-files=all" "--renames"))))
+    (and status (parse-status (substring top 0 (- (string-length top) 1)) root status))))
 
 (define (kind item)
   (cond [(read-dir-entry-is-symlink? item) 'link]
