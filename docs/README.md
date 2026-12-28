@@ -2,21 +2,24 @@
 
 In tree.hx 0.2.0-dev, `:tree` opens the Helix working directory in a searchable
 `*tree*` scratch document. The root is implicit. You see its children first,
-then the contents of each directory you expand. Browsing leaves the working
-directory and files untouched. You can create or delete one entry at a time.
-Use external tools for renaming, moving and Git operations.
+then the contents of each directory you expand. In Git worktrees you can
+review a batch of creates and deletes, rename entries and move them between
+directories. Outside a worktree the tree is a read-only explorer.
 
-[Installation](#installation) · [Usage](#usage) · [Create one
-entry](#create-one-entry) · [Delete one entry](#delete-one-entry) ·
-[Git status](#git-status) · [Automatic refresh](#automatic-refresh) ·
-[Architecture](#architecture) · [Tests](#run-the-tests) ·
-[Troubleshooting](#limits-and-troubleshooting)
+[Installation](#installation) · [Usage](#usage) · [Batch editing](#batch-editing) ·
+[Rename and move](#rename-and-move) · [Git status](#git-status) ·
+[Automatic refresh](#automatic-refresh) · [Architecture](#architecture) ·
+[Tests](#run-the-tests) · [Troubleshooting](#limits-and-troubleshooting)
 
 ## Installation
 
 Tested on `nixosConfigurations.viva` (`aarch64-linux`) with the reference
 `nixos-unstable` lock, Steelix `6be323a8` (embedded Steel `b4c8eb61`) and
 helix-plugins-nix `31001111`. Check that your Helix build includes Steel.
+
+Editing requires Git and compatible coreutils on PATH. The filesystem adapter
+uses `stat -c`, `mkdir`, `rmdir` and `mv -T --update=none-fail` with literal
+arguments. The Git worker redirects diagnostics to `/dev/null`.
 
 Install the `tree` cog and
 [helix-file-watcher](https://github.com/mattwparas/helix-file-watcher) with its
@@ -55,9 +58,12 @@ For a shortcut, add `(o ":tree")` to your Space map in `init.scm`.
   | l                       | Expand a directory or select its first visible child                              |
   | .                       | Toggle dotfiles and hidden directories, initially shown                           |
   | r                       | Reread visible expanded directories and restore selection                         |
-  | o / O                   | Start one new entry below / above the cursor in insert mode                       |
-  | x then d                | Remove one whole row and wait for `:w` to delete it from disk                     |
-  | q                       | Cancel a draft, otherwise close the tree and return to the previous live document |
+| Space then r            | Rename the selected regular file or directory                                     |
+| Space then m            | Move the selected entry to an existing directory                                  |
+| o / O                   | Insert a new name below / above the cursor                                        |
+| x then d                | Remove a whole row or cancel a new entry                                          |
+| :w or :w!               | Review all pending creates and deletes                                            |
+| q                       | Discard the sketch, otherwise close the tree                                      |
 
 After opening a file, press **Ctrl+o** to jump back to the selected row. Helix
 keeps its native jump history, so later jumps may take more than one press to
@@ -69,29 +75,92 @@ back to its nearest visible ancestor or a nearby entry. Directories sort first,
 then other entries. Each group uses case-sensitive lexical order. Expansion is
 remembered by absolute path until you change roots or reload the configuration.
 
-## Delete one entry
+## Batch editing
 
-1. Move to a regular file or directory. Press **x** to select the whole line,
-   then **d** to remove it from the buffer. Check the path in the status line.
-2. Press **q** to cancel, or type **:w** and press **Enter** to delete the
-   entry permanently. The prompt also accepts `:write`, `:w!` and `:write!`.
+Expand the directories you want to work in before starting. The first edit
+freezes the visible tree. Move and search normally between edits. Finish or
+cancel the sketch before changing expansion, filters, root or existing names.
 
-**Deleting a directory recursively removes everything inside it**, including
-hidden and collapsed entries. Links inside it are removed without following
-their targets. There is no trash or undo after saving. Partial lines, multiple
-selections, placeholders, links, special files and already deleted rows cannot
-be selected for deletion. Further edits prevent saving.
+### Create one entry
 
-Deleted rows return with a red `-` using the `diff.minus.tree` theme scope.
-Expand a deleted directory to browse its former children. The tree remembers
-deletions even outside Git until you close it or change roots. After reopening,
-only deletions still reported by Git appear.
+Use **o** or **O**, type a single name, then press **Esc**. Add a trailing
+slash for a directory. Repeat to create more entries.
+
+On an expanded directory, **o** inserts its first child. **O** inserts a sibling
+above it. Both keys create siblings on a collapsed directory. On `(empty)` or
+`(hidden entries only)`, either key creates a child there.
+
+Each insertion remembers its parent. Keep the indentation and existing rows
+intact. Empty or whitespace-only names, `.`, `..`, control characters and
+embedded slashes are invalid. Hidden entries and broken links reserve their
+names. Create a new directory and save it before adding children to it.
+
+### Delete entries
+
+Select one whole line with **x** and press **d**. A new row disappears from
+the sketch. A live file or directory becomes a pending deletion. Removing a
+directory covers its entire subtree. Cancel new children first. You can
+select several targets in succession. Direct deletion of links, special
+files, unavailable directories and Git deletion rows is disabled.
+
+### Review and apply
+
+1. In normal mode type **:w**, **:write**, **:w!** or **:write!** and press
+   **Enter**. The tree intercepts these commands while a sketch is active.
+   The bang gives the same review and overwrite checks.
+2. Review the root-relative paths. **+** creates an empty file or directory.
+   **-** permanently deletes an entry. Recursive review includes hidden,
+   ignored and collapsed children. Links inside a directory are removed as
+   leaves. Use **j** and **k** to inspect the list and **h** and **l** to
+   scroll along long paths.
+3. Press **y** to apply, or **Esc** to return to the sketch. In the sketch,
+   **q** discards all pending changes. There is no filesystem undo after save.
+
+The plugin checks the worktree, parent paths, collisions, open buffers and
+reviewed targets before writing. Close buffers for affected files and
+descendants first. Git metadata and nested repositories are protected.
+Unrecognized edits block saving. Correct the sketch or cancel with **q**.
+
+A batch creates entries first and removes reviewed children before their
+directories. One failure stops subsequent writes. Completed changes stay on
+disk. Review remaining edits again before retrying. If a target changed,
+cancel and start from a fresh view. Avoid concurrent replacement of paths
+during application. Filesystem checks and writes are separate operations.
+
+## Rename and move
+
+Press **Space** then **r** in normal mode. Wait for `Rename:` in the status
+line before typing. Steelix can drop keys sent in the same burst as the
+shortcut while it runs the command. Edit the name in the status line.
+It includes the extension for a file and omits the trailing slash for a
+directory. Use **Left**, **Right**, **Home**, **End**, **Backspace** and
+**Delete** to edit, or **Ctrl+u** to clear everything before the cursor.
+Press **Enter** to rename or **Esc** to cancel. An unchanged name does nothing.
+If a name is rejected, edit it in the prompt and try again or press **Esc**.
+
+Use one name in the same directory. The same name restrictions as creation
+apply, with no trailing slash. Existing destinations are reserved. Close any
+Helix buffers at or below the source or destination first, including inactive
+buffers and new files that have never been saved. Links and deleted rows
+cannot be renamed.
+
+Renaming keeps the entry selected after sorting, preserves expanded branches
+and reveals hidden names. Files inside a renamed directory keep their contents.
+References to the old path in code or symbolic links are unchanged.
+
+Use **Space** then **m** to move an entry. Enter an existing directory
+relative to the visible root, such as `src/lib`, or `.` for the root. The
+entry keeps its name. The plugin rejects moves into the source subtree,
+existing destinations and moves between different devices. Avoid concurrent
+changes during rename or move. A delete and a create in a sketch always
+request two independent actions.
 
 ## Git status
 
 In a Git worktree, `:tree` displays staged and unstaged changes and untracked
-files. The marker and the entire label share a color. Outside Git, or when
-Git status is unavailable, the tree uses its plain layout.
+files. The marker and the entire label share a color. Outside Git the tree
+uses its plain layout. A failed status request leaves previous colors visible
+until the worker obtains fresh status.
 
 | Marker | Meaning | Theme scope |
 | --- | --- | --- |
@@ -100,137 +169,42 @@ Git status is unavailable, the tree uses its plain layout.
 | `~` | Rename destination reported by Git | `diff.delta.tree` |
 | `-` | Deleted | `diff.minus.tree` |
 
-Directories inherit their descendants' markers. A directory with different
-changes shows `M`. Expand it to see the individual paths. Deleted paths stay
-visible until Git clears the deletion. You can expand a deleted directory
-and browse its missing entries. Git omits empty untracked directories.
-An unstaged move can appear as a deletion and a new file.
+Directories summarize descendant changes. A live directory with deleted
+children shows **M**. Missing tracked paths appear in red until Git clears
+the deletion. You can expand missing directories to browse deleted paths.
+Git omits empty untracked directories and removals of untracked files.
+An unstaged move may appear as a deletion and a new file.
 
-The markers are part of the searchable scratch text. The tree uses the
-original paths for navigation and creation. Editing an existing marker
-triggers the same validation as editing an existing filename.
+The markers are searchable scratch text. Actions use literal paths from the
+row model. Status is asynchronous. A worktree may be browsable before its
+first colors arrive.
 
 ## Automatic refresh
 
-Opening `:tree` starts a recursive watch on the Helix working directory. The
-separate `spawn-watcher` command is optional and handles reloading open files.
+The watcher and visible-directory timestamp checks run on a 250 ms timer.
+Checks rotate through up to 32 cached directories per tick. A changed
+directory invalidates its listing. Press **r** to force a full refresh.
+Opening files and returning via **Ctrl+o** preserves the tree session.
 
-Every 250 ms, tree.hx checks for changes and redraws the visible tree once per
-batch. The native watcher reports modifications. Tree.hx also checks directory
-timestamps for the root and visible expanded branches to catch creates and
-removals. Collapsed directories are read when expanded. Changes while another
-buffer has focus are applied when you return to the tree.
-
-**A filesystem refresh discards unfinished edits**, including a new entry and
-its confirmation prompt. Start the entry again with **o** or **O**. Press **r**
-to force a refresh if the filesystem misses a notification.
-
-While the tree has focus, a worker checks Git status about every two seconds.
-A status-only update reuses cached directory listings and waits until a draft
-or transient edit is resolved.
-
-## Create one entry
-
-1. Select a file and press **o** for the line below or **O** for the line above.
-   The new entry belongs to the selected file's directory.
-2. Type a name such as `notes.md` for an empty file or `notes/` for a directory.
-3. Press **Esc**, type **:w!** or **:write!**, then press **Enter**. The tree
-   refreshes, sorts the entries and selects the new path. Creating a dotfile
-   also turns on hidden entries.
-
-On an expanded directory, **o** inserts its first child. **O** inserts a sibling
-above it. Both keys create siblings on a collapsed directory. On `(empty)` or
-`(hidden entries only)`, either key creates a child there.
-
-While a draft is active, **:** opens a tree-local confirmation prompt. It
-accepts only `w!`, `write!` and `q` without arguments. **Esc** dismisses the
-prompt. Press **q** in normal mode to discard the draft. If the name is
-rejected, correct it in insert mode or cancel. Ordinary buffers keep Helix's
-native commands.
-
-The parent is fixed when insertion begins. Changing indentation cannot move the
-entry. Use a single name. Empty or whitespace-only names, `.`, `..`, embedded
-slashes, control characters, multiple lines and edits to other rows are
-rejected. Existing names, including hidden and broken links, are reserved. The
-exclamation mark never authorizes overwriting. Files use exclusive creation.
-Steel's directory creation and parent checks are separate operations, so avoid
-concurrent changes to parent directories.
+During a sketch or review, external changes are queued. They cannot add
+deletions to your plan. Changes to reviewed targets may block application.
+The Git worker coalesces requests and checks periodically while focused for
+changes such as staging or switching branches.
 
 ## Architecture
 
-The plugin has four Scheme modules. The editor owns the session and supplies
-directory listings to the model. The model returns rows for display and
-validated drafts. Only the filesystem module creates or deletes paths.
+See the [architecture decisions](ARCHITECTURE.md) for the design and tradeoffs.
 
-  | Module                              | Responsibility                                                                                |
-  | ---                                 | ---                                                                                           |
-  | [tree.scm](../tree.scm)             | Helix commands, document identity, key handling, session state, refresh and watcher callbacks |
-  | [tree/model.scm](../tree/model.scm) | Entry and row data, sorting, filtering, expansion, rendering, selection and draft validation  |
-  | [tree/fs.scm](../tree/fs.scm)       | Directory iteration, path and type checks, creation and recursive deletion                    |
-  | [tree/git.scm](../tree/git.scm)     | NUL-delimited Git status parsing, absolute paths, directory markers and deleted entries        |
-
-### Opening and navigating
-
-`tree` reads the Helix working directory and remembers the document you came
-from. It reuses the live, pathless scratch by document ID or creates one with
-`hx.new`. The buffer map and event filter use that ID. A new root resets
-expansion and replaces the watcher. Closing the tree stops polling and returns
-to the previous document if it still exists.
-
-`redraw!` passes a directory reader to `flatten-tree`. Each entry holds a path,
-kind and literal name. The model visits expanded directories depth-first and
-emits one row per line. Each row carries its path, kind, depth, parent and
-display label. Placeholder rows have no path and retain their parent. The reader
-caches listings and timestamps only for directories visited in the current
-redraw. Collapsing a branch drops its listings. Reopening it reads fresh
-contents and restores any remembered descendant expansions.
-
-`render` joins labels with newlines. The editor stores that text as `expected`
-and maps the primary cursor's character offset to a row index using the Helix
-rope. `dispatch` checks the text before acting on that index. Actions use the
-row's original path, so escaped characters and display markers stay out of
-filesystem operations. Before expansion or opening, `check-path` walks the
-components below the root and checks their types without following symlinks.
-Opening a file with `hx.open` records the tree position in Helix's jump list.
-
-### Refresh and selection
-
-`start-watch!` schedules a callback on the editor thread every 250 ms. Each
-callback checks that its watcher still owns the session. It drains the event
-queue and remembers changes while the tree is unfocused. On focus, a pending
-event or changed directory timestamp triggers one `refresh!`, which clears the
-cache and redraws. Manual refresh and hidden-entry toggling also clear the
-cache.
-
-`restore-index` looks for the selected path, then its nearest visible ancestor,
-then the real row closest to the old index. It returns zero when only
-placeholders remain. During a draft, refresh uses the original row index because
-the editable line has shifted the cursor.
-
-### Creating an entry
-
-1. Native `open_below` or `open_above` enters insert mode. The post-command hook
-   checks for exactly one new blank line and verifies the original rows.
-2. `start-draft` fixes the parent and records the original index and the exact
-   text on either side of the editable name. `draft-entry` checks both
-   boundaries and converts the name into a file or directory entry.
-3. The tree's event filter reads the confirmation in normal mode. `save-draft!`
-   calls `create-entry!`, which checks the canonical root, parent chain and full
-   directory listing before creating the entry. On success the editor clears the
-   draft and refreshes around the new path.
-
-### Deleting an entry
-
-The focused tree checks the selection against the original row before calling
-Helix's `delete_selection`. Saving verifies the entire remaining text and
-visible directory timestamps. `delete-entry!` checks the root and path types,
-records the subtree by parent path, then calls Steel's file or directory
-deletion primitive. Rendering merges live entries, the session's deleted
-entries and Git deletions in that order, keeping one row per path.
-
-Scanning and deleting a subtree runs synchronously and can pause the editor
-for large directories. Avoid concurrent changes. Checks and deletion are
-separate operations and a recursive failure can leave a partially removed tree.
+- [tree.scm](../tree.scm) coordinates scratch identity, focus, expansion,
+  bounded listing reuse, watcher callbacks and background jobs. A branch
+  toggle splices the affected rows and repaints the scratch.
+- [tree/model.scm](../tree/model.scm) sorts and escapes listings, projects
+  visible rows and tracks editable slots and explicit deletion targets.
+- [tree/fs.scm](../tree/fs.scm) discovers worktrees, checks literal paths,
+  prepares review manifests, applies operations and reports partial failures.
+- [tree/git.scm](../tree/git.scm) parses NUL-delimited porcelain v1,
+  tracks direct status and aggregates directory markers. The worker requests
+  child detail for expanded untracked directories in bounded batches.
 
 ## Nix integration
 
@@ -296,7 +270,7 @@ check that only that input disappeared.
 
 ## Run the tests
 
-From the checkout, run `bash tests/run.sh` with the Steel CLI on PATH. The
+From the checkout, run `bash tests/run.sh` with Steel, Git and coreutils on PATH. The
 runner creates a temporary cog directory and filesystem fixtures, then runs all
 feature tests in one Steel process. Each `tests/test-*.scm` module exports a
 test function called by `tests/run.scm`. Shared assertions and fixtures live in

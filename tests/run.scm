@@ -8,6 +8,8 @@
 (require "tests/test-add-directory.scm")
 (require "tests/test-paths.scm")
 (require "tests/test-delete.scm")
+(require "tests/test-rename.scm")
+(require "tests/test-batch.scm")
 
 (test-render)
 (test-git)
@@ -18,4 +20,6 @@
 (test-add-directory)
 (test-paths)
 (test-delete)
+(test-rename)
+(test-batch)
 (displayln "tree.hx passed" (check-count) "checks")

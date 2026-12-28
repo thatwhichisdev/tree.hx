@@ -11,11 +11,12 @@ A searchable file tree for Helix with Steel.
 Run `:tree` to browse the working directory in a `*tree*` buffer. Expand folders
 as you go, search visible names with `/` and press Enter to open a file.
 
-The tree refreshes when the filesystem changes and highlights Git status.
-You can create files and directories or delete an entry with `xd` and `:w`.
+In a Git worktree, use `o` or `O` to add entries and `xd` to remove them.
+Review the batch with `:w` and press `y` to apply. Rename with `Space+r` or move
+with `Space+m`. Outside Git, the tree opens as a read-only explorer.
 
 See the [plugin reference](docs/README.md) for installation, key bindings,
-entry creation, architecture and troubleshooting.
+batch editing, architecture and troubleshooting.
 
 # Licensing
 

@@ -17,4 +17,9 @@ ln -s dir paths/link
 mkdir delete-links
 ln -s ../paths/dir delete-links/outside
 mkfifo paths/pipe
+git init -q batch
+git init -q --separate-git-dir=metadata separate
+mkdir -p batch/a/sub batch/b
+touch batch/a/sub/.hidden batch/b/keep
+ln -s ../../b batch/a/sub/link
 steel "$repo/tests/run.scm"
